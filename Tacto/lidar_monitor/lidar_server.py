@@ -1,6 +1,8 @@
 import math, time, threading, atexit
 from flask import Flask, jsonify, render_template, request
 import ydlidar
+from movement import Movement
+movement=Movement()
 app=Flask(__name__)
 lock=threading.Lock(); stop=threading.Event(); capture=threading.Event()
 state={'status':'iniciando','points':[], 'sectors':[], 'nearest':None,'hz':0,'seq':0,'reference':False,'timestamp':0}
@@ -54,7 +56,20 @@ def scan_api():
     return jsonify(data)
 @app.post('/api/reference')
 def reference(): capture.set(); return jsonify(accepted=True)
+@app.get('/api/movement')
+def movement_status(): return jsonify(movement.snapshot())
+@app.post('/api/movement')
+def movement_command():
+    body=request.get_json(silent=True) or {}
+    if not isinstance(body,dict): return jsonify(error='JSON inválido'),400
+    direction=body.get('direction'); owner=body.get('owner')
+    if not isinstance(direction,str) or direction not in movement.DIRECTIONS or not isinstance(owner,str) or not 1<=len(owner)<=100:
+        return jsonify(error='Comando inválido'),400
+    try: movement.command(direction,owner)
+    except ValueError as e: return jsonify(error=str(e)),409
+    except OSError: return jsonify(error='Servidor TCP no disponible; parada pendiente'),503
+    return jsonify(movement.snapshot())
 if __name__=='__main__':
     t=threading.Thread(target=worker,daemon=True); t.start()
     try: app.run(host='0.0.0.0',port=5050,threaded=True,use_reloader=False)
-    finally: stop.set(); t.join(5)
+    finally: movement.close(); stop.set(); t.join(5)
