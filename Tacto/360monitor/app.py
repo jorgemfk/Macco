@@ -41,6 +41,7 @@ class Controller:
         self.c=config; self.source=source; self.data=Path(data or ROOT/"data"); self.data.mkdir(parents=True,exist_ok=True)
         self.physical=source=="lidar" and config["allow_physical"]
         self.llm=llm; self.sender=sender
+        self.motor_socket = None
         self.lock=threading.RLock(); self.shutdown=threading.Event()
         self.token=os.environ.get("HEXAPOD_TOKEN") or secrets.token_urlsafe(24)
         self.visits=Counter(); self.experience=Counter(); self.previous=None
@@ -73,6 +74,40 @@ class Controller:
                 f.write(json.dumps(event,ensure_ascii=False,allow_nan=False)+"\n")
         except Exception as e: self.s["storage_error"]=str(e)
 
+    def connect_motor(self):
+
+        if self.motor_socket is not None:
+            return
+
+        sock = socket.create_connection(
+            (
+                self.c["motor_host"],
+                self.c["motor_port"]
+            ),
+            timeout=self.c["motor_timeout"]
+        )
+
+        self.motor_socket = sock
+
+        print("[TCP] Servidor de movimiento conectado")
+
+    def close_motor(self):
+
+        with self.lock:
+
+            sock = self.motor_socket
+            self.motor_socket = None
+
+            if sock is not None:
+
+                try:
+                    sock.close()
+
+                except OSError:
+                    pass
+
+                print("[TCP] Conexión cerrada")
+                
     def activate(self,b):
         # Preserve history format; publish only after successful persistence.
         fn=validate(b); g=self.next_generation
@@ -135,16 +170,51 @@ class Controller:
     def check(self,v,now=None):
         return assess(v,self.s,self.c,time.monotonic() if now is None else now)
 
-    def send(self,v):
-        cmd=command(v)
-        if self.physical:
-            if self.sender: self.sender(cmd)
-            else:
-                with socket.create_connection((self.c["motor_host"],self.c["motor_port"]),timeout=self.c["motor_timeout"]) as sock:
-                    sock.sendall(cmd.encode())
-        self.s.update(last_command=cmd.strip(),tcp_status="sent_no_ack" if self.physical else "simulation",tcp_error="")
-        return cmd.strip()
+    def send(self, v):
 
+        cmd = command(v)
+
+        with self.lock:
+
+            if self.physical:
+
+                if self.sender:
+
+                    self.sender(cmd)
+
+                else:
+
+                    try:
+
+                        # Conectar únicamente si no existe socket
+                        self.connect_motor()
+
+                        # Reutilizar la conexión existente
+                        self.motor_socket.sendall(cmd.encode())
+
+                        print("[TCP] Enviado:", cmd.strip())
+
+                    except OSError as e:
+
+                        print("[TCP] Error:", str(e))
+
+                        self.close_motor()
+
+                        # Propagar el error al supervisor
+                        raise
+
+            self.s.update(
+                last_command=cmd.strip(),
+                tcp_status=(
+                    "sent_no_ack"
+                    if self.physical
+                    else "simulation"
+                ),
+                tcp_error=""
+            )
+
+        return cmd.strip()
+    
     def stop_motion(self,force=False):
         required=force or self.active_until or self.s["stop_pending"]
         self.active_until=0; self.s["direction"]=None
@@ -381,4 +451,5 @@ def main():
     try: app.run(host=args.host,port=c.c["port"],threaded=True,use_reloader=False)
     finally:
         c.shutdown.set(); ts[1].join(3); ts[0].join(3)
+        c.close_motor()
 if __name__=="__main__": main()
