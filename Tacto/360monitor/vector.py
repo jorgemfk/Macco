@@ -17,3 +17,13 @@ def sectors(v):
 
 def command(v):
     x,y=vector(*(v or (0,0))); return f'CMD_MOVE#1#{x}#{y}#8#0\n'
+
+def capped(v, speed):
+    """Strict radial cap after integer rounding."""
+    x,y=vector(*v); mag=math.hypot(x,y)
+    if mag<=speed: return x,y
+    x,y=round(x*speed/mag),round(y*speed/mag)
+    while math.hypot(x,y)>speed:
+        if abs(x)>=abs(y): x-=1 if x>0 else -1
+        else: y-=1 if y>0 else -1
+    return x,y
